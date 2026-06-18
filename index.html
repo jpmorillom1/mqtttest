@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Raspberry · Monitor de hardware</title>
+
+<!-- Cliente MQTT sobre WebSockets (Paho) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+<!-- Gráficas -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --bg:#f2e9d8;          /* crema cálido */
+    --paper:#ffffff;        /* superficie tarjeta */
+    --ink:#0c0c0c;          /* negro tinta */
+    --ink-soft:#3a3a3a;
+    --muted:#6b6b6b;
+    --line:#0c0c0c;         /* todo el borde es negro */
+    --honey:#ffd23f;        /* amarillo enseña */
+    --raspberry:#ff2e7e;    /* magenta raspberry */
+    --green:#19c37d;
+    --blue:#3a86ff;
+    --red:#ff4d3d;
+    --shadow:6px 6px 0 var(--ink);
+    --shadow-sm:4px 4px 0 var(--ink);
+    --bw:3px;               /* grosor de borde base */
+    --mono:"Space Mono","SFMono-Regular",ui-monospace,Menlo,Consolas,monospace;
+    --grotesk:"Space Grotesk",system-ui,sans-serif;
+    --display:"Archivo Black",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{
+    background-color:var(--bg);
+    background-image:
+      linear-gradient(rgba(12,12,12,.05) 1px,transparent 1px),
+      linear-gradient(90deg,rgba(12,12,12,.05) 1px,transparent 1px);
+    background-size:28px 28px;
+    color:var(--ink);
+    font-family:var(--grotesk);
+    -webkit-font-smoothing:antialiased;
+    min-height:100vh;
+  }
+
+  /* ---------- Cabecera ---------- */
+  header{
+    display:flex;align-items:center;gap:18px;flex-wrap:wrap;
+    padding:20px 26px;
+    border-bottom:var(--bw) solid var(--line);
+    background:var(--honey);
+  }
+  .bee{
+    width:52px;height:52px;
+    background:var(--ink);color:var(--honey);
+    border:var(--bw) solid var(--ink);
+    display:grid;place-items:center;font-size:26px;flex:none;
+    box-shadow:var(--shadow-sm);
+    transform:rotate(-3deg);
+  }
+  .title h1{
+    font-family:var(--display);
+    font-size:21px;margin:0;letter-spacing:-.5px;
+    text-transform:uppercase;line-height:1;
+  }
+  .title p{margin:6px 0 0;color:var(--ink-soft);font-size:12.5px;font-weight:600}
+  .title .topic{
+    font-family:var(--mono);font-weight:700;
+    background:var(--ink);color:var(--honey);
+    padding:2px 7px;display:inline-block;
+  }
+
+  .status{
+    margin-left:auto;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  }
+  .pill{
+    display:inline-flex;align-items:center;gap:9px;
+    padding:9px 16px;
+    border:var(--bw) solid var(--ink);
+    background:var(--paper);
+    box-shadow:var(--shadow-sm);
+    font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;
+  }
+  .dot{width:12px;height:12px;background:var(--muted);
+       border:2px solid var(--ink);transition:.3s}
+  .dot.on{background:var(--green)}
+  .dot.off{background:var(--red)}
+  .dot.wait{background:var(--honey);animation:blink 1s steps(2) infinite}
+  @keyframes blink{50%{opacity:.35}}
+  .last{
+    color:var(--ink);font-size:12px;font-family:var(--mono);font-weight:700;
+    background:var(--paper);border:var(--bw) solid var(--ink);
+    padding:8px 12px;box-shadow:var(--shadow-sm);
+  }
+
+  /* ---------- Tarjetas KPI ---------- */
+  main{padding:26px;max-width:1280px;margin:0 auto}
+  .kpis{
+    display:grid;gap:18px;margin-bottom:26px;
+    grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+  }
+  .kpi{
+    background:var(--paper);
+    border:var(--bw) solid var(--ink);
+    box-shadow:var(--shadow);
+    padding:16px 18px 18px;position:relative;
+    transition:transform .12s ease,box-shadow .12s ease;
+  }
+  .kpi:hover{transform:translate(-2px,-2px);box-shadow:8px 8px 0 var(--ink)}
+  .kpi .lbl{
+    display:inline-block;
+    color:var(--ink);font-size:11px;font-weight:700;
+    text-transform:uppercase;letter-spacing:.8px;
+    background:var(--accent,var(--honey));
+    border:2px solid var(--ink);
+    padding:3px 9px;margin-bottom:10px;
+  }
+  .kpi .val{
+    font-family:var(--display);
+    font-size:38px;font-weight:400;margin-top:2px;line-height:.95;
+    font-variant-numeric:tabular-nums;letter-spacing:-1px;
+  }
+  .kpi .val small{font-family:var(--grotesk);font-size:15px;color:var(--muted);font-weight:700;margin-left:3px}
+  .kpi .sub{color:var(--ink-soft);font-size:12px;margin-top:9px;font-family:var(--mono);font-weight:700}
+
+  /* ---------- Gráficas ---------- */
+  .grid{display:grid;gap:18px;grid-template-columns:repeat(2,1fr)}
+  .card{
+    background:var(--paper);
+    border:var(--bw) solid var(--ink);
+    box-shadow:var(--shadow);
+    padding:16px 18px 12px;
+  }
+  .card h2{
+    font-family:var(--display);
+    font-size:14px;margin:0 0 12px;font-weight:400;
+    text-transform:uppercase;letter-spacing:-.3px;
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding-bottom:10px;border-bottom:2px solid var(--ink);
+  }
+  .card h2 .tag{
+    font-family:var(--mono);font-size:10.5px;color:var(--ink);font-weight:700;
+    background:var(--honey);border:2px solid var(--ink);padding:2px 7px;
+    text-transform:none;letter-spacing:0;
+  }
+  .chart-wrap{position:relative;height:230px}
+  .full{grid-column:1 / -1}
+
+  /* tabla discos / red */
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:2px}
+  th,td{text-align:left;padding:10px 11px;border-bottom:2px solid var(--ink)}
+  th{
+    color:var(--ink);font-weight:700;font-size:11px;text-transform:uppercase;
+    letter-spacing:.6px;background:var(--honey);
+    border-bottom:var(--bw) solid var(--ink);font-family:var(--grotesk);
+  }
+  tr:last-child td{border-bottom:none}
+  td{font-family:var(--mono);font-size:12.5px;font-weight:700}
+  .bar{
+    height:14px;background:var(--paper);
+    border:2px solid var(--ink);overflow:hidden;min-width:100px;
+  }
+  .bar i{display:block;height:100%;background:var(--green)}
+  .bar i.warn{background:var(--red)}
+
+  .empty{
+    color:var(--ink);font-size:13px;padding:30px 0;text-align:center;
+    font-family:var(--mono);font-weight:700;
+  }
+
+  footer{
+    color:var(--ink);font-size:12px;text-align:center;padding:24px;margin-top:8px;
+    font-family:var(--mono);font-weight:700;
+  }
+  footer{
+    border-top:var(--bw) solid var(--ink);background:var(--honey);
+  }
+  .err{color:var(--red);background:var(--ink);padding:3px 8px;display:inline-block}
+
+  @media(max-width:760px){
+    .grid{grid-template-columns:1fr}
+    header{padding:14px 16px}
+    main{padding:16px}
+    .status{margin-left:0;width:100%}
+    .title h1{font-size:17px}
+  }
+  @media(prefers-reduced-motion:reduce){
+    *{animation:none!important;transition:none!important}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="bee">🐝</div>
+  <div class="title">
+    <h1>Monitor de hardware · Raspberry Pi</h1>
+    <p>Suscrito a <span class="topic" id="topicLabel"></span></p>
+  </div>
+  <div class="status">
+    <span class="pill"><span class="dot wait" id="dot"></span><span id="connState">Conectando…</span></span>
+    <span class="last" id="lastUpdate">— sin datos —</span>
+  </div>
+</header>
+
+<main>
+  <!-- KPIs -->
+  <section class="kpis">
+    <div class="kpi" style="--accent:var(--honey)">
+      <div class="lbl">CPU</div>
+      <div class="val"><span id="kpiCpu">—</span><small>%</small></div>
+      <div class="sub" id="kpiCpuFreq">—</div>
+    </div>
+    <div class="kpi" style="--accent:var(--red)">
+      <div class="lbl">Temp. CPU</div>
+      <div class="val"><span id="kpiTemp">—</span><small>°C</small></div>
+      <div class="sub" id="kpiGpu">GPU —</div>
+    </div>
+    <div class="kpi" style="--accent:var(--blue)">
+      <div class="lbl">Memoria</div>
+      <div class="val"><span id="kpiMem">—</span><small>%</small></div>
+      <div class="sub" id="kpiMemMb">—</div>
+    </div>
+    <div class="kpi" style="--accent:var(--green)">
+      <div class="lbl">Carga (1m)</div>
+      <div class="val"><span id="kpiLoad">—</span></div>
+      <div class="sub" id="kpiCores">—</div>
+    </div>
+    <div class="kpi" style="--accent:var(--raspberry)">
+      <div class="lbl">Uptime</div>
+      <div class="val" style="font-size:22px"><span id="kpiUptime">—</span></div>
+      <div class="sub" id="kpiHost">—</div>
+    </div>
+  </section>
+
+  <!-- Gráficas -->
+  <section class="grid">
+    <div class="card">
+      <h2>Uso de CPU <span class="tag">% total · histórico</span></h2>
+      <div class="chart-wrap"><canvas id="chCpu"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Temperatura <span class="tag">CPU / GPU · °C</span></h2>
+      <div class="chart-wrap"><canvas id="chTemp"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Memoria y swap <span class="tag">% en uso</span></h2>
+      <div class="chart-wrap"><canvas id="chMem"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>CPU por núcleo <span class="tag">% último mensaje</span></h2>
+      <div class="chart-wrap"><canvas id="chCores"></canvas></div>
+    </div>
+
+    <div class="card full">
+      <h2>Discos <span class="tag">uso por punto de montaje</span></h2>
+      <div id="diskTable"><div class="empty">Esperando datos…</div></div>
+    </div>
+
+    <div class="card full">
+      <h2>Red <span class="tag">interfaces · tráfico acumulado</span></h2>
+      <div id="netTable"><div class="empty">Esperando datos…</div></div>
+    </div>
+  </section>
+</main>
+
+<footer id="foot">broker.hivemq.com · MQTT sobre WebSockets (8884 / TLS)</footer>
+
+<script>
+/* =====================================================================
+   CONFIGURACIÓN
+   ===================================================================== */
+const CONFIG = {
+  host:  "broker.hivemq.com",   // mismo broker público; vía WebSocket usa este host
+  port:  8884,                  // 8884 = WebSocket + TLS  (8000 = WS sin TLS)
+  useTLS:true,
+  path:  "/mqtt",               // ruta WebSocket del broker público de HiveMQ
+  topic: "raspberry/ABELARDO&JUANPA/hardware",
+  maxPoints: 60                 // nº de puntos visibles en las gráficas de línea
+};
+
+document.getElementById("topicLabel").textContent = CONFIG.topic;
+
+/* =====================================================================
+   GRÁFICAS (Chart.js)
+   ===================================================================== */
+Chart.defaults.color = "#0c0c0c";
+Chart.defaults.borderColor = "#0c0c0c";
+Chart.defaults.font.family = "'Space Mono', SFMono-Regular, ui-monospace, monospace";
+Chart.defaults.font.size = 11;
+Chart.defaults.font.weight = "700";
+
+const labels = [];   // marcas de tiempo compartidas por las series de línea
+
+function lineChart(ctx, datasets, yMax){
+  return new Chart(ctx, {
+    type:"line",
+    data:{ labels, datasets },
+    options:{
+      responsive:true, maintainAspectRatio:false, animation:false,
+      interaction:{intersect:false,mode:"index"},
+      plugins:{legend:{display:datasets.length>1,labels:{boxWidth:12,boxHeight:12}}},
+      scales:{
+        x:{ticks:{maxTicksLimit:6,maxRotation:0},grid:{display:false},border:{width:2,color:"#0c0c0c"}},
+        y:{beginAtZero:true, suggestedMax:yMax,
+           grid:{color:"rgba(12,12,12,.12)"},border:{width:2,color:"#0c0c0c"}}
+      },
+      elements:{point:{radius:0,hitRadius:8},line:{borderWidth:3,tension:.25}}
+    }
+  });
+}
+
+const chCpu = lineChart(document.getElementById("chCpu"), [
+  {label:"CPU %", data:[], borderColor:"#ffb800",
+   backgroundColor:"rgba(255,210,63,.30)", fill:true}
+], 100);
+
+const chTemp = lineChart(document.getElementById("chTemp"), [
+  {label:"CPU", data:[], borderColor:"#ff4d3d", backgroundColor:"rgba(255,77,61,.20)", fill:true},
+  {label:"GPU", data:[], borderColor:"#3a86ff", backgroundColor:"transparent", fill:false}
+], 90);
+
+const chMem = lineChart(document.getElementById("chMem"), [
+  {label:"RAM", data:[], borderColor:"#19c37d", backgroundColor:"rgba(25,195,125,.22)", fill:true},
+  {label:"Swap", data:[], borderColor:"#ff2e7e", backgroundColor:"transparent", fill:false}
+], 100);
+
+const chCores = new Chart(document.getElementById("chCores"), {
+  type:"bar",
+  data:{labels:[],datasets:[{label:"% uso",data:[],
+        backgroundColor:"#ffd23f",borderColor:"#0c0c0c",borderWidth:2,borderRadius:0}]},
+  options:{
+    responsive:true,maintainAspectRatio:false,animation:false,
+    plugins:{legend:{display:false}},
+    scales:{y:{beginAtZero:true,max:100,grid:{color:"rgba(12,12,12,.12)"},border:{width:2,color:"#0c0c0c"}},
+            x:{grid:{display:false},border:{width:2,color:"#0c0c0c"}}}
+  }
+});
+
+function pushPoint(value, chart, dsIndex=0){
+  chart.data.datasets[dsIndex].data.push(value);
+  while(chart.data.datasets[dsIndex].data.length > CONFIG.maxPoints){
+    chart.data.datasets[dsIndex].data.shift();
+  }
+}
+
+/* =====================================================================
+   RENDER DE UN MENSAJE
+   ===================================================================== */
+function fmtUptime(s){
+  if(s==null) return "—";
+  const d=Math.floor(s/86400), h=Math.floor(s%86400/3600), m=Math.floor(s%3600/60);
+  if(d) return `${d}d ${h}h ${m}m`;
+  if(h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+const nz = v => (v==null ? "—" : v);
+
+function render(d){
+  const t = new Date().toLocaleTimeString();
+
+  // --- KPIs ---
+  document.getElementById("kpiCpu").textContent  = d.cpu?.percent_total ?? "—";
+  document.getElementById("kpiCpuFreq").textContent =
+      d.cpu?.freq ? `${Math.round(d.cpu.freq.current_mhz)} MHz` : "frecuencia n/d";
+  document.getElementById("kpiTemp").textContent = nz(d.cpu?.temp_c);
+  document.getElementById("kpiGpu").textContent  =
+      "GPU " + (d.gpu?.temp_c!=null ? d.gpu.temp_c+"°C" : "n/d");
+  document.getElementById("kpiMem").textContent  = nz(d.memory?.percent);
+  document.getElementById("kpiMemMb").textContent =
+      d.memory ? `${Math.round(d.memory.used_mb)} / ${Math.round(d.memory.total_mb)} MB` : "—";
+  document.getElementById("kpiLoad").textContent = d.cpu?.load_avg?.["1m"] ?? "—";
+  document.getElementById("kpiCores").textContent =
+      d.cpu ? `${d.cpu.cores_logical} núcleos lógicos` : "—";
+  document.getElementById("kpiUptime").textContent = fmtUptime(d.uptime_seconds);
+  document.getElementById("kpiHost").textContent   = d.hostname ?? "—";
+
+  // --- series de línea ---
+  labels.push(t);
+  while(labels.length > CONFIG.maxPoints) labels.shift();
+
+  pushPoint(d.cpu?.percent_total ?? null, chCpu, 0);
+  pushPoint(d.cpu?.temp_c ?? null, chTemp, 0);
+  pushPoint(d.gpu?.temp_c ?? null, chTemp, 1);
+  pushPoint(d.memory?.percent ?? null, chMem, 0);
+  pushPoint(d.swap?.percent ?? null, chMem, 1);
+  chCpu.update(); chTemp.update(); chMem.update();
+
+  // --- CPU por núcleo (barras) ---
+  if(Array.isArray(d.cpu?.percent_per_core)){
+    chCores.data.labels = d.cpu.percent_per_core.map((_,i)=>"C"+i);
+    chCores.data.datasets[0].data = d.cpu.percent_per_core;
+    chCores.update();
+  }
+
+  // --- discos ---
+  renderDisks(d.disk);
+  // --- red ---
+  renderNet(d.network);
+
+  document.getElementById("lastUpdate").textContent = "Último: " + t;
+}
+
+function renderDisks(disk){
+  const el = document.getElementById("diskTable");
+  if(!disk || !Object.keys(disk).length){ el.innerHTML='<div class="empty">Sin datos de disco</div>'; return; }
+  let rows = "";
+  for(const [mount,v] of Object.entries(disk)){
+    const warn = v.percent>=85 ? "warn":"";
+    rows += `<tr>
+      <td>${mount}</td>
+      <td>${v.device||"—"}</td>
+      <td>${v.fstype||"—"}</td>
+      <td>${v.used_gb} / ${v.total_gb} GB</td>
+      <td><div class="bar"><i class="${warn}" style="width:${Math.min(v.percent,100)}%"></i></div></td>
+      <td>${v.percent}%</td>
+    </tr>`;
+  }
+  el.innerHTML = `<table><thead><tr>
+      <th>Montaje</th><th>Dispositivo</th><th>FS</th><th>Uso</th><th></th><th>%</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function fmtBytes(b){
+  if(b==null) return "—";
+  const u=["B","KB","MB","GB","TB"]; let i=0,n=b;
+  while(n>=1024&&i<u.length-1){n/=1024;i++;}
+  return n.toFixed(n<10&&i>0?1:0)+" "+u[i];
+}
+
+function renderNet(net){
+  const el = document.getElementById("netTable");
+  if(!net || !Object.keys(net).length){ el.innerHTML='<div class="empty">Sin datos de red</div>'; return; }
+  let rows = "";
+  for(const [iface,v] of Object.entries(net)){
+    const up = v.is_up ? '<span style="color:var(--green)">●</span>'
+                       : '<span style="color:var(--red)">●</span>';
+    rows += `<tr>
+      <td>${up} ${iface}</td>
+      <td>${v.ipv4||"—"}</td>
+      <td>${v.mac||"—"}</td>
+      <td>↑ ${fmtBytes(v.bytes_sent)}</td>
+      <td>↓ ${fmtBytes(v.bytes_recv)}</td>
+    </tr>`;
+  }
+  el.innerHTML = `<table><thead><tr>
+      <th>Interfaz</th><th>IPv4</th><th>MAC</th><th>Enviado</th><th>Recibido</th>
+    </tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/* =====================================================================
+   CLIENTE MQTT (Paho · WebSockets)
+   ===================================================================== */
+const dot = document.getElementById("dot");
+const connState = document.getElementById("connState");
+const foot = document.getElementById("foot");
+
+function setState(state, text){
+  dot.className = "dot " + state;       // on | off | wait
+  connState.textContent = text;
+}
+
+const clientId = "rpi-dash-" + Math.random().toString(16).slice(2,10);
+const client = new Paho.MQTT.Client(CONFIG.host, CONFIG.port, CONFIG.path, clientId);
+
+client.onConnectionLost = (res) => {
+  setState("off", "Desconectado");
+  foot.innerHTML = '<span class="err">Conexión perdida'
+    + (res.errorMessage ? ": "+res.errorMessage : "") + ". Reintentando…</span>";
+  setTimeout(connect, 3000);
+};
+
+client.onMessageArrived = (msg) => {
+  try{
+    const data = JSON.parse(msg.payloadString);
+    render(data);
+  }catch(e){
+    console.error("JSON inválido:", e, msg.payloadString);
+  }
+};
+
+function connect(){
+  setState("wait", "Conectando…");
+  client.connect({
+    useSSL: CONFIG.useTLS,
+    timeout: 8,
+    keepAliveInterval: 30,
+    cleanSession: true,
+    onSuccess: () => {
+      setState("on", "Conectado");
+      foot.textContent = `${CONFIG.host}:${CONFIG.port} · suscrito a ${CONFIG.topic}`;
+      client.subscribe(CONFIG.topic, {qos:0});
+    },
+    onFailure: (e) => {
+      setState("off", "Error de conexión");
+      foot.innerHTML = '<span class="err">No se pudo conectar: '
+        + (e.errorMessage||"desconocido") + ". Reintentando…</span>";
+      setTimeout(connect, 4000);
+    }
+  });
+}
+
+connect();
+</script>
+</body>
+</html>
